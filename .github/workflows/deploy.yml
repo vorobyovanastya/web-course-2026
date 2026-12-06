@@ -34,10 +34,15 @@ jobs:
           npm ci
           npm run build
 
+      - name: Prepare pages artifact directory
+        run: |
+          mkdir -p _site/task8-9/todo-react
+          cp -r task8-9/todo-react/dist/* _site/task8-9/todo-react/
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: task8-9/todo-react/dist
+          path: _site
 
   deploy:
     environment:
