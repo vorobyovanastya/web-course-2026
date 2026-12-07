@@ -1,4 +1,4 @@
-﻿name: Deploy to GitHub Pages
+name: Deploy to GitHub Pages
 
 on:
   push:
@@ -36,6 +36,10 @@ jobs:
 
       - name: Prepare pages artifact directory
         run: |
+          mkdir -p _site
+          cp -r . _site/ 2>/dev/null || true
+          rm -rf _site/.git _site/.github _site/_site
+          find _site -name "node_modules" -type d -exec rm -rf {} +
           mkdir -p _site/task8-9/todo-react
           cp -r task8-9/todo-react/dist/* _site/task8-9/todo-react/
 
