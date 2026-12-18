@@ -1,7 +1,8 @@
 ﻿import fs from "node:fs";
 import path from "node:path";
-import initSqlJs from "sql.js";
+import { createRequire } from "node:module";
 
+const require = createRequire(import.meta.url);
 const globalForDb = globalThis;
 
 function findWasmPath() {
@@ -19,6 +20,32 @@ function findWasmPath() {
   }
 
   throw new Error("sql-wasm.wasm not found: " + candidates.join(", "));
+}
+
+function loadInitSqlJs() {
+  const candidates = [
+    path.join(process.cwd(), "node_modules/sql.js/dist/sql-wasm.js"),
+    path.join(process.cwd(), "task12-13/node_modules/sql.js/dist/sql-wasm.js"),
+  ];
+
+  let mod;
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      mod = require(p);
+      break;
+    }
+  }
+  if (!mod) {
+    mod = require("sql.js");
+  }
+
+  if (typeof mod === "function") return mod;
+  if (mod && typeof mod.default === "function") return mod.default;
+  if (mod && mod.default && typeof mod.default.default === "function") {
+    return mod.default.default;
+  }
+
+  throw new Error("Cannot resolve initSqlJs export from sql.js");
 }
 
 function getDbFilePath() {
@@ -68,6 +95,7 @@ export async function getDb() {
     return globalForDb.__zenMoneyDb;
   }
 
+  const initSqlJs = loadInitSqlJs();
   const wasmPath = findWasmPath();
   const wasmBinary = fs.readFileSync(wasmPath);
   const SQL = await initSqlJs({ wasmBinary });
