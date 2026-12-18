@@ -1,0 +1,30 @@
+<main class="app">
+  <h1>Todo на Angular</h1>
+
+  <form (ngSubmit)="add()" class="todo-form">
+    <input
+      type="text"
+      [(ngModel)]="newTitle"
+      name="newTitle"
+      placeholder="Новая задача"
+      required
+    />
+    <button type="submit">Добавить</button>
+  </form>
+
+  <p *ngIf="todos.length === 0" class="empty">Список пуст</p>
+
+  <ul *ngIf="todos.length > 0" class="todo-list">
+    <li *ngFor="let todo of todos" [class.done]="todo.completed">
+      <label>
+        <input
+          type="checkbox"
+          [checked]="todo.completed"
+          (change)="toggle(todo.id)"
+        />
+        <span>{{ todo.title }}</span>
+      </label>
+      <button type="button" (click)="remove(todo.id)">Удалить</button>
+    </li>
+  </ul>
+</main>

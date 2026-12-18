@@ -1,0 +1,28 @@
+.app {
+  max-width: 480px;
+  margin: 40px auto;
+  font-family: Arial, sans-serif;
+}
+
+.todo-form {
+  display: flex;
+  gap: 8px;
+}
+
+.todo-list {
+  list-style: none;
+  padding: 0;
+  margin-top: 16px;
+}
+
+.todo-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 0;
+}
+
+.done span {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
