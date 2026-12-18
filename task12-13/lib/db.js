@@ -1,51 +1,52 @@
 ﻿import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const globalForDb = globalThis;
 
-function findWasmPath() {
-  const candidates = [
-    path.join(process.cwd(), "node_modules/sql.js/dist/sql-wasm.wasm"),
-    path.join(process.cwd(), "task12-13/node_modules/sql.js/dist/sql-wasm.wasm"),
-    path.join(process.cwd(), ".next/server/chunks/sql-wasm.wasm"),
-    path.join(process.cwd(), "task12-13/.next/server/chunks/sql-wasm.wasm"),
-  ];
-
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
+function findFile(relPaths) {
+  const roots = [process.cwd(), path.join(process.cwd(), "task12-13")];
+  for (const root of roots) {
+    for (const rel of relPaths) {
+      const full = path.join(root, rel);
+      if (fs.existsSync(full)) return full;
     }
   }
-
-  throw new Error("sql-wasm.wasm not found: " + candidates.join(", "));
+  return null;
 }
 
 function loadInitSqlJs() {
-  const candidates = [
-    path.join(process.cwd(), "node_modules/sql.js/dist/sql-wasm.js"),
-    path.join(process.cwd(), "task12-13/node_modules/sql.js/dist/sql-wasm.js"),
-  ];
-
-  let mod;
-  for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      mod = require(p);
-      break;
-    }
-  }
-  if (!mod) {
-    mod = require("sql.js");
+  const jsPath = findFile([
+    "node_modules/sql.js/dist/sql-wasm.js",
+    ".next/server/chunks/sql-wasm.js",
+  ]);
+  if (!jsPath) {
+    throw new Error("sql-wasm.js not found");
   }
 
-  if (typeof mod === "function") return mod;
-  if (mod && typeof mod.default === "function") return mod.default;
-  if (mod && mod.default && typeof mod.default.default === "function") {
-    return mod.default.default;
-  }
+  const code = fs.readFileSync(jsPath, "utf8");
+  const sandbox = {
+    module: { exports: {} },
+    exports: {},
+    require,
+    console,
+    process,
+    Buffer,
+    __dirname: path.dirname(jsPath),
+    __filename: jsPath,
+  };
+  sandbox.exports = sandbox.module.exports;
 
-  throw new Error("Cannot resolve initSqlJs export from sql.js");
+  vm.runInNewContext(code, sandbox, { filename: jsPath });
+
+  const exported = sandbox.module.exports;
+  if (typeof exported === "function") return exported;
+  if (exported && typeof exported.default === "function") return exported.default;
+  if (typeof sandbox.initSqlJs === "function") return sandbox.initSqlJs;
+
+  throw new Error("initSqlJs not found in sql-wasm.js");
 }
 
 function getDbFilePath() {
@@ -55,8 +56,8 @@ function getDbFilePath() {
   return path.join(process.cwd(), "data", "zen-money.sqlite");
 }
 
-function initSchema(db) {
-  db.run(`
+function initSchema(rawDb) {
+  rawDb.run(`
     CREATE TABLE IF NOT EXISTS categories (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL UNIQUE,
@@ -64,22 +65,22 @@ function initSchema(db) {
     );
   `);
 
-  db.run(`
+  rawDb.run(`
     CREATE TABLE IF NOT EXISTS transactions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      title TEXT NOT NULL,
       amount REAL NOT NULL,
-      type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
       category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+      date TEXT,
+      comment TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
 
-  const existing = db.exec("SELECT COUNT(*) AS cnt FROM categories;");
+  const existing = rawDb.exec("SELECT COUNT(*) AS cnt FROM categories;");
   const count = existing?.[0]?.values?.[0]?.[0] ?? 0;
 
   if (count === 0) {
-    db.run(`
+    rawDb.run(`
       INSERT INTO categories (name, type) VALUES
         ('Salary', 'income'),
         ('Freelance', 'income'),
@@ -90,45 +91,72 @@ function initSchema(db) {
   }
 }
 
+export function saveDb(rawDb) {
+  const dbFilePath = getDbFilePath();
+  fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
+  fs.writeFileSync(dbFilePath, Buffer.from(rawDb.export()));
+}
+
+function wrapDb(rawDb) {
+  return {
+    raw: rawDb,
+    exec(sql) {
+      rawDb.run(sql);
+      saveDb(rawDb);
+    },
+    prepare(sql) {
+      return {
+        all(...params) {
+          const stmt = rawDb.prepare(sql);
+          if (params.length > 0) stmt.bind(params);
+          const rows = [];
+          while (stmt.step()) {
+            rows.push(stmt.getAsObject());
+          }
+          stmt.free();
+          return rows;
+        },
+        run(...params) {
+          rawDb.run(sql, params);
+          const info = rawDb.exec("SELECT last_insert_rowid() AS id, changes() AS changes;");
+          const lastInsertRowid = info?.[0]?.values?.[0]?.[0] ?? null;
+          const changes = info?.[0]?.values?.[0]?.[1] ?? 0;
+          saveDb(rawDb);
+          return { lastInsertRowid, changes };
+        },
+      };
+    },
+  };
+}
+
 export async function getDb() {
-  if (globalForDb.__zenMoneyDb) {
-    return globalForDb.__zenMoneyDb;
+  if (globalForDb.__zenMoneyDbWrapper) {
+    return globalForDb.__zenMoneyDbWrapper;
   }
 
   const initSqlJs = loadInitSqlJs();
-  const wasmPath = findWasmPath();
+  const wasmPath = findFile([
+    "node_modules/sql.js/dist/sql-wasm.wasm",
+    ".next/server/chunks/sql-wasm.wasm",
+  ]);
+  if (!wasmPath) {
+    throw new Error("sql-wasm.wasm not found");
+  }
+
   const wasmBinary = fs.readFileSync(wasmPath);
   const SQL = await initSqlJs({ wasmBinary });
 
   const dbFilePath = getDbFilePath();
-  let db;
+  const rawDb = fs.existsSync(dbFilePath)
+    ? new SQL.Database(fs.readFileSync(dbFilePath))
+    : new SQL.Database();
 
-  if (fs.existsSync(dbFilePath)) {
-    db = new SQL.Database(fs.readFileSync(dbFilePath));
-  } else {
-    db = new SQL.Database();
-  }
+  initSchema(rawDb);
+  saveDb(rawDb);
 
-  initSchema(db);
-  saveDb(db);
-
-  globalForDb.__zenMoneyDb = db;
-  return db;
+  const wrapper = wrapDb(rawDb);
+  globalForDb.__zenMoneyDbWrapper = wrapper;
+  return wrapper;
 }
 
-export function saveDb(db) {
-  const dbFilePath = getDbFilePath();
-  fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
-  fs.writeFileSync(dbFilePath, Buffer.from(db.export()));
-}
-
-export function queryAll(db, sql, params = []) {
-  const stmt = db.prepare(sql);
-  stmt.bind(params);
-  const rows = [];
-  while (stmt.step()) {
-    rows.push(stmt.getAsObject());
-  }
-  stmt.free();
-  return rows;
-}
+export default getDb;
