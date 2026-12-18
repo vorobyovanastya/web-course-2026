@@ -1,6 +1,9 @@
-/** @type {import('next').NextConfig} */
+﻿/** @type {import('next').NextConfig} */
 const nextConfig = {
-  serverExternalPackages: ['sql.js'],
+  serverExternalPackages: ["sql.js"],
+  outputFileTracingIncludes: {
+    "/api/**/*": ["./node_modules/sql.js/dist/*.wasm"],
+  },
 };
 
 export default nextConfig;

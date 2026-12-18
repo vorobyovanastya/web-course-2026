@@ -1,125 +1,106 @@
-import fs from 'fs';
-import path from 'path';
-import initSqlJs from 'sql.js';
+﻿import fs from "node:fs";
+import path from "node:path";
+import initSqlJs from "sql.js";
 
 const globalForDb = globalThis;
 
-function createStatementAdapter(sqlDb, sql, save) {
-  const normalizeParams = (params) => {
-    if (params.length === 1 && Array.isArray(params[0])) {
-      return params[0];
+function findWasmPath() {
+  const candidates = [
+    path.join(process.cwd(), "node_modules/sql.js/dist/sql-wasm.wasm"),
+    path.join(process.cwd(), "task12-13/node_modules/sql.js/dist/sql-wasm.wasm"),
+    path.join(process.cwd(), ".next/server/chunks/sql-wasm.wasm"),
+    path.join(process.cwd(), "task12-13/.next/server/chunks/sql-wasm.wasm"),
+  ];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
     }
-    return params;
-  };
+  }
 
-  const queryAll = (...params) => {
-    const stmt = sqlDb.prepare(sql);
-    try {
-      const bound = normalizeParams(params);
-      if (bound.length > 0) {
-        stmt.bind(bound);
-      }
-      const rows = [];
-      while (stmt.step()) {
-        rows.push(stmt.getAsObject());
-      }
-      return rows;
-    } finally {
-      stmt.free();
-    }
-  };
-
-  return {
-    all(...params) {
-      return queryAll(...params);
-    },
-    get(...params) {
-      const rows = queryAll(...params);
-      return rows[0];
-    },
-    run(...params) {
-      const bound = normalizeParams(params);
-      sqlDb.run(sql, bound);
-
-      const changesRes = sqlDb.exec('SELECT changes() AS changes');
-      const changes = changesRes[0]?.values?.[0]?.[0] ?? 0;
-
-      const lastIdRes = sqlDb.exec('SELECT last_insert_rowid() AS id');
-      const lastInsertRowid = lastIdRes[0]?.values?.[0]?.[0] ?? 0;
-
-      save();
-      return { changes, lastInsertRowid };
-    },
-  };
+  throw new Error("sql-wasm.wasm not found: " + candidates.join(", "));
 }
 
-async function createDb() {
-  const dbPath = path.join(process.cwd(), 'database.sqlite');
-  const isVercel = Boolean(process.env.VERCEL);
-  const persistToDisk = !isVercel;
+function getDbFilePath() {
+  if (process.env.VERCEL) {
+    return "/tmp/zen-money.sqlite";
+  }
+  return path.join(process.cwd(), "data", "zen-money.sqlite");
+}
 
-  const wasmPath = path.join(process.cwd(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
-  const SQL = await initSqlJs(
-    fs.existsSync(wasmPath) ? { locateFile: () => wasmPath } : undefined
-  );
-
-  const sqlDb = fs.existsSync(dbPath)
-    ? new SQL.Database(fs.readFileSync(dbPath))
-    : new SQL.Database();
-
-  const save = () => {
-    if (!persistToDisk) return;
-    try {
-      fs.writeFileSync(dbPath, Buffer.from(sqlDb.export()));
-    } catch {
-      // На Vercel файловая система read-only / временная
-    }
-  };
-
-  const db = {
-    exec(sql) {
-      sqlDb.exec(sql);
-      save();
-    },
-    prepare(sql) {
-      return createStatementAdapter(sqlDb, sql, save);
-    },
-  };
-
-  db.exec(`
-    PRAGMA foreign_keys = ON;
-
+function initSchema(db) {
+  db.run(`
     CREATE TABLE IF NOT EXISTS categories (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL,
-      type TEXT NOT NULL CHECK(type IN ('income', 'expense'))
-    );
-
-    CREATE TABLE IF NOT EXISTS transactions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      amount REAL NOT NULL,
-      category_id INTEGER NOT NULL,
-      date TEXT NOT NULL,
-      comment TEXT,
-      FOREIGN KEY (category_id) REFERENCES categories(id)
+      name TEXT NOT NULL UNIQUE,
+      type TEXT NOT NULL CHECK (type IN ('income', 'expense'))
     );
   `);
 
-  const row = db.prepare('SELECT COUNT(*) AS count FROM categories').get();
-  if ((row?.count ?? 0) === 0) {
-    db.prepare('INSERT INTO categories (name, type) VALUES (?, ?)').run('Еда', 'expense');
-    db.prepare('INSERT INTO categories (name, type) VALUES (?, ?)').run('Транспорт', 'expense');
-    db.prepare('INSERT INTO categories (name, type) VALUES (?, ?)').run('Зарплата', 'income');
-  }
+  db.run(`
+    CREATE TABLE IF NOT EXISTS transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      amount REAL NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
+      category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
 
-  return db;
+  const existing = db.exec("SELECT COUNT(*) AS cnt FROM categories;");
+  const count = existing?.[0]?.values?.[0]?.[0] ?? 0;
+
+  if (count === 0) {
+    db.run(`
+      INSERT INTO categories (name, type) VALUES
+        ('Salary', 'income'),
+        ('Freelance', 'income'),
+        ('Groceries', 'expense'),
+        ('Transport', 'expense'),
+        ('Cafe', 'expense');
+    `);
+  }
 }
 
 export async function getDb() {
-  if (!globalForDb.__zenMoneyDbPromise) {
-    globalForDb.__zenMoneyDbPromise = createDb();
+  if (globalForDb.__zenMoneyDb) {
+    return globalForDb.__zenMoneyDb;
   }
-  return globalForDb.__zenMoneyDbPromise;
+
+  const wasmPath = findWasmPath();
+  const wasmBinary = fs.readFileSync(wasmPath);
+  const SQL = await initSqlJs({ wasmBinary });
+
+  const dbFilePath = getDbFilePath();
+  let db;
+
+  if (fs.existsSync(dbFilePath)) {
+    db = new SQL.Database(fs.readFileSync(dbFilePath));
+  } else {
+    db = new SQL.Database();
+  }
+
+  initSchema(db);
+  saveDb(db);
+
+  globalForDb.__zenMoneyDb = db;
+  return db;
 }
 
-export default getDb;
+export function saveDb(db) {
+  const dbFilePath = getDbFilePath();
+  fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
+  fs.writeFileSync(dbFilePath, Buffer.from(db.export()));
+}
+
+export function queryAll(db, sql, params = []) {
+  const stmt = db.prepare(sql);
+  stmt.bind(params);
+  const rows = [];
+  while (stmt.step()) {
+    rows.push(stmt.getAsObject());
+  }
+  stmt.free();
+  return rows;
+}
