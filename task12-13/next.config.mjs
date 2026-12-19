@@ -1,9 +1,8 @@
-﻿/** @type {import('next').NextConfig} */
+/** @type {import('next').NextConfig} */
 const nextConfig = {
-  serverExternalPackages: ["sql.js"],
-  outputFileTracingIncludes: {
-    "/api/**/*": ["./node_modules/sql.js/dist/*.wasm"],
-  },
+  experimental: {
+    serverComponentsExternalPackages: ["better-sqlite3"]
+  }
 };
 
 export default nextConfig;
